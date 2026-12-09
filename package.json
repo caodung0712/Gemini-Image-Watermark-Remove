@@ -1,0 +1,8 @@
+{
+  "name": "remove-icon",
+  "private": true,
+  "dependencies": {
+    "@pilio/gemini-watermark-remover": "1.0.47",
+    "sharp": "0.34.5"
+  }
+}

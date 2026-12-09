@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Image Watermark Remove (Docker)</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:1100px;margin:32px auto;padding:0 16px;background:#f6f7f9;color:#1d2330}
+  h1{font-size:22px;margin:0 0 4px} p.sub{color:#667;margin:0 0 20px}
+  #drop{border:2px dashed #9aa4b5;border-radius:12px;padding:36px;text-align:center;background:#fff;cursor:pointer}
+  #drop.over{border-color:#2f6fed;background:#eef3ff}
+  .batch{background:#eef3ff;border:1px solid #c9d9ff;border-radius:12px;padding:14px 16px;margin-top:18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .batch .meta{font-size:14px}
+  .batch .path{font-size:12px;color:#556;margin-top:2px;font-family:ui-monospace,monospace}
+  .job{background:#fff;border-radius:12px;padding:16px;margin-top:12px;box-shadow:0 1px 3px #0001}
+  .job h3{margin:0 0 8px;font-size:15px;display:flex;justify-content:space-between;align-items:center}
+  .badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#e7eaf0;color:#445;font-weight:500}
+  .badge.run{background:#fff3cd;color:#856404}
+  .badge.ok{background:#d4edda;color:#155724}
+  .badge.errb{background:#f8d7da;color:#721c24}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .row img,.row video{width:100%;border-radius:8px;background:#eee;display:block}
+  .label{font-size:12px;color:#667;margin-bottom:4px}
+  ul{margin:8px 0;padding-left:18px;font-size:13px}
+  button,a.btn{display:inline-block;border:0;background:#2f6fed;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-size:14px;cursor:pointer;margin-right:6px}
+  a.btn.disabled{opacity:.45;pointer-events:none}
+  button.sec{background:#e7eaf0;color:#1d2330}
+  .err{color:#c0392b;white-space:pre-wrap;font-size:13px}
+  .pick{position:relative;display:inline-block;max-width:100%;cursor:crosshair;user-select:none}
+  .pick img{max-width:100%;max-height:70vh;display:block}
+  .box{position:absolute;border:2px solid #ff3b30;background:#ff3b3022}
+  .hint{font-size:13px;color:#667;margin:8px 0}
+</style>
+</head>
+<body>
+<h1>Image Watermark Remove (Docker)</h1>
+<p class="sub">Xoá watermark nhìn thấy (Gemini, Sora, Veo, Kling…) và metadata AI (C2PA, EXIF, XMP, IPTC). Hỗ trợ chọn nhiều file, tự xếp hàng chờ xử lý lần lượt từng file và gom vào 1 thư mục.</p>
+<div id="drop">Kéo thả nhiều ảnh hoặc video vào đây, hoặc bấm để chọn file<input id="pick" type="file" multiple accept="image/*,video/*" hidden></div>
+<div id="jobs"></div>
+<script>
+const drop=document.getElementById('drop'),pick=document.getElementById('pick'),jobs=document.getElementById('jobs');
+drop.onclick=()=>pick.click();
+pick.onchange=()=>{enqueue([...pick.files]);pick.value=''};
+['dragover','dragenter'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',ev=>{ev.preventDefault();enqueue([...ev.dataTransfer.files])});
+
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const media=(kind,src)=>kind==='video'?`<video src="${src}" controls></video>`:`<img src="${src}">`;
+
+const queue=[];
+let busy=false;
+
+function makeBatchId(){
+  const d=new Date(),p=n=>String(n).padStart(2,'0');
+  return `batch_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.random().toString(36).slice(2,5)}`;
+}
+
+function enqueue(files){
+  if(!files.length)return;
+  const batchId=makeBatchId();
+  const group=document.createElement('div');
+  const header=document.createElement('div');
+  header.className='batch';
+  header.innerHTML=`<div class="meta"><strong class="st">Đang chờ xử lý 0/${files.length} file…</strong>
+    <div class="path">Thư mục trên máy: output/${esc(batchId)}/</div></div>
+    <a class="btn zip disabled" href="/api/batch/${encodeURIComponent(batchId)}/zip" download>Tải tất cả (.zip)</a>`;
+  group.appendChild(header);
+  jobs.prepend(group);
+
+  const state={id:batchId,total:files.length,done:0,ok:0,header};
+  for(const f of files){
+    const box=document.createElement('div');box.className='job';
+    box.innerHTML=`<h3><span>${esc(f.name)}</span><span class="badge">Đang chờ trong hàng đợi</span></h3>`;
+    group.appendChild(box);
+    queue.push({file:f,box,state,regions:null});
+  }
+  drain();
+}
+
+function updateHeader(s,currentName){
+  const st=s.header.querySelector('.st'),zip=s.header.querySelector('.zip');
+  if(s.done>=s.total){
+    st.textContent=`Hoàn tất ${s.ok}/${s.total} file`;
+  }else{
+    st.textContent=`Đang xử lý ${s.done+1}/${s.total}${currentName?': '+currentName:''}`;
+  }
+  if(s.ok>0)zip.classList.remove('disabled');
+}
+
+async function drain(){
+  if(busy)return;
+  busy=true;
+  while(queue.length){
+    const task=queue.shift();
+    await processTask(task);
+  }
+  busy=false;
+}
+
+async function processTask(task){
+  const {file:f,box,state,regions}=task;
+  if(state&&!regions)updateHeader(state,f.name);
+  box.innerHTML=`<h3><span>${esc(f.name)}</span><span class="badge run">Đang xử lý…</span></h3>`;
+  const fd=new FormData();
+  fd.append('file',f);
+  if(state)fd.append('batch',state.id);
+  if(regions)fd.append('regions',regions.join(';'));
+  try{
+    const r=await fetch('/api/clean',{method:'POST',body:fd});
+    const j=await r.json();
+    if(!r.ok)throw new Error(j.detail||r.statusText);
+    const orig=URL.createObjectURL(f);
+    box.innerHTML=`<h3><span>${esc(f.name)}</span><span class="badge ok">Xong</span></h3>
+      <div class="row"><div><div class="label">Gốc</div>${media(j.kind,orig)}</div>
+      <div><div class="label">Đã xử lý</div>${media(j.kind,j.url+'?t='+Date.now())}</div></div>
+      <ul>${j.steps.map(s=>`<li>${esc(s)}</li>`).join('')}</ul>
+      <a class="btn" href="${j.url}" download>Tải file này</a>
+      ${j.kind==='image'?'<button class="sec manual">Vẫn còn watermark? Chọn vùng thủ công</button>':''}`;
+    const m=box.querySelector('.manual');if(m)m.onclick=()=>manual(f,orig,box,state);
+    if(state&&!regions){state.done++;state.ok++;updateHeader(state,'')}
+  }catch(e){
+    box.innerHTML=`<h3><span>${esc(f.name)}</span><span class="badge errb">Lỗi</span></h3><div class="err">${esc(e.message)}</div>`;
+    if(state&&!regions){state.done++;updateHeader(state,'')}
+  }
+}
+
+function manual(f,src,box,state){
+  box.innerHTML=`<h3><span>${esc(f.name)}</span><span class="badge">Chọn vùng thủ công</span></h3>
+    <div class="hint">Kéo chuột để khoanh vùng watermark (có thể khoanh nhiều vùng).</div>
+    <div class="pick"><img src="${src}" draggable="false"></div><div style="margin-top:10px">
+    <button class="go">Xoá vùng đã chọn</button><button class="sec clr">Xoá chọn</button></div>`;
+  const wrap=box.querySelector('.pick'),img=wrap.querySelector('img');let rects=[],start=null,cur=null;
+  const pt=e=>{const b=img.getBoundingClientRect();return[Math.max(0,Math.min(b.width,e.clientX-b.left)),Math.max(0,Math.min(b.height,e.clientY-b.top))]};
+  wrap.onmousedown=e=>{start=pt(e);cur=document.createElement('div');cur.className='box';wrap.appendChild(cur)};
+  window.addEventListener('mousemove',e=>{if(!start)return;const[x,y]=pt(e);
+    Object.assign(cur.style,{left:Math.min(x,start[0])+'px',top:Math.min(y,start[1])+'px',width:Math.abs(x-start[0])+'px',height:Math.abs(y-start[1])+'px'})});
+  window.addEventListener('mouseup',e=>{if(!start)return;const[x,y]=pt(e),s=img.naturalWidth/img.clientWidth;
+    const w=Math.abs(x-start[0]),h=Math.abs(y-start[1]);
+    if(w>3&&h>3)rects.push([Math.min(x,start[0]),Math.min(y,start[1]),w,h].map(v=>Math.round(v*s)).join(','));else cur.remove();
+    start=null});
+  box.querySelector('.clr').onclick=()=>{rects=[];wrap.querySelectorAll('.box').forEach(b=>b.remove())};
+  box.querySelector('.go').onclick=()=>{if(rects.length){queue.unshift({file:f,box,state,regions:rects});drain()}};
+}
+</script>
+</body>
+</html>

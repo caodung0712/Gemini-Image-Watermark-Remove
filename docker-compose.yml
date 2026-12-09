@@ -1,0 +1,12 @@
+services:
+  remove-icon:
+    build: .
+    image: remove-icon
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./output:/data/output
+      - raiw-cache:/root/.cache
+    restart: unless-stopped
+volumes:
+  raiw-cache:
