@@ -15,7 +15,7 @@
 
 ## English
 
-A **self-hosted Docker web tool** to batch remove visible AI watermarks (**Gemini sparkle, Sora, Veo, Kling, Seedance, Hailuo**) and strip AI provenance metadata (**C2PA, EXIF, XMP, IPTC**) locally on CPU. No GPU required.
+A **self-hosted Docker web tool** to batch remove visible AI watermarks (**Gemini sparkle, Nano Banana 3, Sora, Veo, Kling, Seedance, Hailuo**) and strip AI provenance metadata (**C2PA, EXIF, XMP, IPTC**) locally on CPU. No GPU required.
 
 ### Key Features
 
